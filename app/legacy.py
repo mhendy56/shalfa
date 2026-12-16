@@ -1709,7 +1709,8 @@ def map_schools_api(request: Request):
     try:
         where=[
           "latitude IS NOT NULL",
-          "longitude IS NOT NULL"
+          "longitude IS NOT NULL",
+          "COALESCE(status,'تعمل')='تعمل'"
         ]
         args=[]
         if user["role"]=="coordinator":

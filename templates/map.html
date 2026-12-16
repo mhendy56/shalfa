@@ -19,7 +19,15 @@
 <meta name="apple-mobile-web-app-title" content="Shalfa Ops">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 
-<script src="/static/i18n.js?v=6" defer></script></head>
+<script src="/static/i18n.js?v=6" defer></script><style>
+.map-toolbar #supervisorFilter{min-width:0;width:100%;font-weight:700;color:#075747}
+#supervisorPanel{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 12px;background:#eef8f5;border-radius:9px;color:#114438;font-size:14px}
+#supervisorPanel[hidden]{display:none}
+#supervisorPanel a{background:#075747;color:white;border-radius:8px;padding:7px 13px;text-decoration:none}
+#supervisorPanel a:last-child{background:#117343}
+@media(min-width:1000px){.map-toolbar{grid-template-columns:2fr 1.6fr 1fr 1fr 1fr auto!important}}
+@media(max-width:999px){.map-toolbar{grid-template-columns:repeat(2,minmax(0,1fr))!important}.map-toolbar #schoolSearch,.map-toolbar #supervisorFilter{grid-column:1/-1}.map-toolbar>*{min-width:0}#supervisorPanel strong{width:100%}}
+</style></head>
 <body>
 <div class="app-layout">
 <aside class="app-sidebar">
@@ -74,11 +82,12 @@
 </header>
 
 <div class="map-toolbar">
-  <input id="schoolSearch" type="search" placeholder="اسم المدرسة أو الرقم الوزاري أو البواب أو المنسق">
+  <input id="schoolSearch" type="search" placeholder="اسم المدرسة أو الرقم الوزاري أو البواب أو المشرف">
+  <select id="supervisorFilter" aria-label="اختر المشرف"><option value="">كل المشرفين</option></select>
   <select id="cityFilter"><option value="">كل المناطق</option></select>
   <select id="typeFilter"><option value="">كل الأنواع</option><option value="رئيسية">الرئيسية</option><option value="فرعية">الفرعية</option><option value="ملحقة">الملحقة</option></select>
   <select id="guardFilter"><option value="">كل حالات البواب</option><option value="linked">بها بواب</option><option value="unlinked">بدون بواب</option></select>
-  <button id="clearMapFilters" type="button">مسح البحث</button>
+  <button id="clearMapFilters" type="button">مسح البحث</button><div id="supervisorPanel" aria-live="polite" hidden></div>
 </div>
 <div id="searchResults" class="map-search-results"></div>
 <div id="dynamicLeafletMap" class="dynamic-leaflet-map"></div>
@@ -244,16 +253,38 @@ function renderResults(){
   box.innerHTML=filteredSchools.slice(0,60).map((s,i)=>`<button type="button" data-index="${i}"><b>${esc(s.school_name)}</b><span>${esc(s.city)} — وزاري: ${esc(s.ministry_id)} — البواب: ${esc(s.guard_name||'غير مرتبط')}</span></button>`).join('');
   box.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{const s=filteredSchools[Number(btn.dataset.index)];map.setView([s.latitude,s.longitude],16);openSchoolCard(s);box.style.display='none';});
 }
+const supSelect=document.getElementById('supervisorFilter');
+const supName=s=>String(s.coordinator_name||'').trim().replace(/\s+/g,' ');
+function populateSupervisors(data){
+ const names=[...new Set(data.map(supName).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ar'));
+ for(const name of names)supSelect.add(new Option(name,name));
+ if(data.some(s=>!supName(s)))supSelect.add(new Option('بدون مشرف','-'));
+ const pre=new URLSearchParams(location.search).get('supervisor');
+ if(names.includes(pre))supSelect.value=pre;
+}
+function updateSupervisor(){
+ const panel=document.getElementById('supervisorPanel'),name=supSelect.value;
+ panel.hidden=!name;panel.replaceChildren();
+ if(name){
+ const group=schoolsData.filter(s=>(supName(s)||'-')===name);
+ const phones=[...new Set(group.map(s=>whatsappPhone(s.coordinator_mobile)).filter(v=>/^9665\d{8}$/.test(v)))];
+ const guards=new Set(filteredSchools.filter(s=>s.guard_name).map(s=>s.guard_emp_id||s.guard_name+'|'+(s.guard_mobile||'')));
+ panel.innerHTML='<strong>'+esc(name==='-'?'بدون مشرف':name)+'</strong><span>المدارس الظاهرة '+filteredSchools.length+' من '+group.length+'</span><span>البوابون '+guards.size+'</span>';
+ if(name!=='-'&&phones.length===1)panel.insertAdjacentHTML('beforeend','<bdi>+'+phones[0]+'</bdi><a href="tel:+'+phones[0]+'">اتصال</a><a rel="noopener" target="_blank" href="https://wa.me/'+phones[0]+'">واتساب</a>');
+ else if(name!=='-')panel.append(phones.length?'راجع أرقام التواصل في بطاقات المدارس':'لا يوجد رقم جوال متاح');
+ }
+ map.invalidateSize({pan:false});
+}
 function applyFilters(){
   const q=document.getElementById('schoolSearch').value.trim().toLowerCase(),city=document.getElementById('cityFilter').value,type=document.getElementById('typeFilter').value,guard=document.getElementById('guardFilter').value;
-  filteredSchools=schoolsData.filter(s=>{const hay=[s.school_name,s.ministry_id,s.guard_name,s.guard_emp_id,s.coordinator_name].join(' ').toLowerCase(),op=s.operational_type||s.school_type||'',has=Boolean(String(s.guard_emp_id||'').trim());return(!q||hay.includes(q))&&(!city||s.city===city)&&(!type||op.includes(type))&&(!guard||(guard==='linked'?has:!has));});
-  buildMarkers(filteredSchools);renderResults();
+  filteredSchools=schoolsData.filter(s=>{const hay=[s.school_name,s.ministry_id,s.guard_name,s.guard_emp_id,s.coordinator_name,s.coordinator_emp_id,s.coordinator_mobile].join(' ').toLowerCase(),op=s.operational_type||s.school_type||'',has=Boolean(String(s.guard_emp_id||'').trim());return(!supSelect.value||(supName(s)||'-')===supSelect.value)&&(!q||hay.includes(q))&&(!city||s.city===city)&&(!type||op.includes(type))&&(!guard||(guard==='linked'?has:!has));});
+  updateSupervisor();buildMarkers(filteredSchools);renderResults();
 }
 fetch('/api/map-schools',{cache:'no-store'}).then(async r=>{const text=await r.text();let payload;try{payload=JSON.parse(text)}catch(e){throw new Error(text.slice(0,160))}if(!r.ok)throw new Error(payload.details||payload.error);return payload;})
-.then(data=>{schoolsData=data;filteredSchools=data;const cities=[...new Set(data.map(x=>x.city).filter(Boolean))].sort(),sel=document.getElementById('cityFilter');cities.forEach(c=>sel.insertAdjacentHTML('beforeend',`<option value="${esc(c)}">${esc(c)}</option>`));buildMarkers(data);})
+.then(data=>{schoolsData=data;filteredSchools=data;const cities=[...new Set(data.map(x=>x.city).filter(Boolean))].sort(),sel=document.getElementById('cityFilter');cities.forEach(c=>sel.insertAdjacentHTML('beforeend',`<option value="${esc(c)}">${esc(c)}</option>`));populateSupervisors(data);applyFilters();})
 .catch(err=>document.getElementById('dynamicLeafletMap').innerHTML=`<div class="map-load-error"><h3>تعذر تحميل بيانات الخريطة</h3><p>${esc(err.message)}</p></div>`);
-['schoolSearch','cityFilter','typeFilter','guardFilter'].forEach(id=>document.getElementById(id).addEventListener(id==='schoolSearch'?'input':'change',applyFilters));
-document.getElementById('clearMapFilters').onclick=()=>{['schoolSearch','cityFilter','typeFilter','guardFilter'].forEach(id=>document.getElementById(id).value='');document.getElementById('searchResults').style.display='none';filteredSchools=schoolsData;buildMarkers(schoolsData);};
+['schoolSearch','supervisorFilter','cityFilter','typeFilter','guardFilter'].forEach(id=>document.getElementById(id).addEventListener(id==='schoolSearch'?'input':'change',applyFilters));
+document.getElementById('clearMapFilters').onclick=()=>{['schoolSearch','supervisorFilter','cityFilter','typeFilter','guardFilter'].forEach(id=>document.getElementById(id).value='');document.getElementById('searchResults').style.display='none';applyFilters();};
 </script>
 </section></div>
 <script src="/static/pwa.js" defer></script>

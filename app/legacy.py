@@ -739,7 +739,13 @@ def startup():
             con.execute(f"ALTER TABLE fm_assets ADD COLUMN {col} {col_type}")
     # V18.6: normalize coordinators, merge duplicates, deactivate obsolete rows,
     # and re-link schools to the authoritative 15 coordinators from Excel.
-    payload=_load_coordinator_cleanup_master()
+    con.execute("""    CREATE TABLE IF NOT EXISTS master_import_log(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, file_name TEXT, imported_at TEXT, imported_by INTEGER,
+      schools_count INTEGER DEFAULT 0, guards_count INTEGER DEFAULT 0, coordinators_count INTEGER DEFAULT 0,
+      administrators_count INTEGER DEFAULT 0, archived_schools_count INTEGER DEFAULT 0, mode TEXT, notes TEXT
+    );""")
+    has_import = bool(con.execute("SELECT 1 FROM master_import_log WHERE mode=? LIMIT 1", ("استبدال كامل",)).fetchone())
+    payload={} if has_import else _load_coordinator_cleanup_master()
     master_rows=payload.get("coordinators",[])
     school_links=payload.get("school_links",[])
     if master_rows:
@@ -938,7 +944,7 @@ def startup():
         con.execute("INSERT OR IGNORE INTO app_settings(setting_key,setting_value,updated_at) VALUES(?,?,?)",(k,v,datetime.utcnow().isoformat()))
     # Load corrected guard master and updated school/guard data from bundled Excel.
     corrected_file=STATIC_DIR / "بيانات_المدارس_والبوابين_المصححة.xlsx"
-    if corrected_file.exists():
+    if not has_import and corrected_file.exists():
         try:
             wb=load_workbook(corrected_file,data_only=True,read_only=True)
             if "Employee (64)" in wb.sheetnames:
@@ -1024,8 +1030,7 @@ def startup():
     # Approved short application identity.
     con.execute("""INSERT INTO app_settings(setting_key,setting_value,updated_at)
       VALUES('system_name','Shalfa Ops',?)
-      ON CONFLICT(setting_key) DO UPDATE SET setting_value='Shalfa Ops',
-      updated_at=excluded.updated_at""",(datetime.utcnow().isoformat(),))
+      ON CONFLICT(setting_key) DO NOTHING""",(datetime.utcnow().isoformat(),))
     con.execute("""INSERT INTO app_settings(setting_key,setting_value,updated_at)
       VALUES('system_version','V13 Enterprise',?)
       ON CONFLICT(setting_key) DO UPDATE SET setting_value='V13 Enterprise',
@@ -1126,7 +1131,7 @@ def startup():
 
     # V15: apply the reviewed school/guard corrections on every new deployment.
     v15_import_file=STATIC_DIR / "V15_تحديث_المدارس_والبوابين.xlsx"
-    if v15_import_file.exists():
+    if not has_import and v15_import_file.exists():
         try:
             v15_wb=load_workbook(v15_import_file,data_only=True,read_only=True)
             if "استيراد المدارس" in v15_wb.sheetnames:
@@ -1233,7 +1238,8 @@ def startup():
     con.commit()
     con.close()
     reconcile_unified_data("startup",emit_event=False)
-    _replace_guards_and_coordinators_from_authoritative_file()
+    if not has_import:
+        _replace_guards_and_coordinators_from_authoritative_file()
 
 
 def current_user(request: Request):
